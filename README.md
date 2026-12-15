@@ -122,6 +122,7 @@ RST_DevSprint_AaryanVerma/
 │   └── vite.config.js                  # Port 5173 + /api -> http://localhost:5000 proxy
 ├── .env.example                        # Docker PostgreSQL environment template
 ├── docker-compose.yml                  # PostgreSQL 17 service + persistent volume + init SQL
+├── setup-reviewer.ps1                  # Starts Docker Postgres & configures backend User Secrets from .env
 └── README.md
 ```
 
@@ -145,46 +146,35 @@ git clone https://github.com/aaryan417/RST_DevSprint_AaryanVerma.git
 cd RST_DevSprint_AaryanVerma
 ```
 
-### Step 2: Configure Docker Environment Variables (`.env`)
-
-Copy `.env.example` to `.env` and set your local PostgreSQL password:
+### Step 2: Copy `.env.example` to `.env`
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-`.env.example` defines the variables read by `docker-compose.yml`:
-- `POSTGRES_DB` (default: `examsphere`)
-- `POSTGRES_USER` (default: `postgres`)
-- `POSTGRES_PASSWORD` (set your preferred local password in `.env`)
+`.env.example` comes preconfigured with consistent local reviewer defaults (`POSTGRES_DB=examsphere`, `POSTGRES_USER=postgres`, `POSTGRES_PASSWORD=examsphere_local_pwd`). You can keep these defaults or edit `.env` with your preferred local password.
 
-> **Important:** `.env` is excluded by `.gitignore` and must never be committed to Git. Also note that **ASP.NET Core does not automatically load `.env` files** — you will configure the matching backend connection string in Step 4.
+> **Important:** `.env` is excluded by `.gitignore` and must never be committed to Git. Because ASP.NET Core does **not** automatically load `.env` files, Step 3 reads your `.env` and saves the matching connection string into backend `.NET User Secrets` automatically.
 
-### Step 3: Start PostgreSQL in Docker
+### Step 3: Start PostgreSQL & Configure Backend Automatically
 
 ```powershell
-docker compose up -d
-docker compose ps
+.\setup-reviewer.ps1
 ```
 
-Wait until container **`examsphere-postgres`** reports **`(healthy)`**.
+`setup-reviewer.ps1` verifies Docker Desktop is running, starts `examsphere-postgres` via `docker compose up -d`, waits until it is `(healthy)`, and writes `ConnectionStrings:DefaultConnection` into `backend` `.NET User Secrets` from your `.env` without printing your password.
 
 - **Automatic Initialization:** On first startup of an empty `examsphere_pgdata` volume, PostgreSQL runs [`database/init/01-examsphere.sql`](database/init/01-examsphere.sql) to create all 9 tables and insert sanitized reviewer sample data.
-- **Persistence:** Subsequent restarts (`docker compose stop` / `docker compose up -d`) reuse `examsphere_pgdata` and preserve all data; `01-examsphere.sql` does not re-run on an existing volume.
+- **Persistence:** Subsequent restarts reuse `examsphere_pgdata` and preserve all data; `01-examsphere.sql` does not re-run on an existing volume.
 - **Data Safety:** Never run `docker compose down -v` if you want to keep your database data (`-v` deletes volumes).
 
-### Step 4: Configure & Run the Backend Locally
-
-`backend/ExamSphere.Api.csproj` has `.NET User Secrets` enabled (`UserSecretsId`). Set your backend connection string using the **exact same** `Database`, `Username`, and `Password` you configured in `.env`:
+### Step 4: Run the Backend Locally
 
 ```powershell
 cd backend
 dotnet restore
-dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Host=localhost;Port=5432;Database=YOUR_DB;Username=YOUR_USER;Password=YOUR_PASSWORD"
 dotnet run --urls http://localhost:5000
 ```
-
-*(Alternatively, you can pass `$env:ConnectionStrings__DefaultConnection = "Host=localhost;Port=5432;Database=YOUR_DB;Username=YOUR_USER;Password=YOUR_PASSWORD"` in the same PowerShell session before `dotnet run --urls http://localhost:5000`.)*
 
 ### Step 5: Install & Run the Frontend Locally
 
@@ -281,7 +271,7 @@ npm run build
 - **Docker daemon not running:**
   Start **Docker Desktop** and wait until it is ready before running `docker compose up -d`.
 - **`28P01: password authentication failed for user "postgres"`:**
-  The password in your backend User Secrets / `$env:ConnectionStrings__DefaultConnection` does not match `POSTGRES_PASSWORD` in `.env`. Re-run `dotnet user-secrets set "ConnectionStrings:DefaultConnection" ...` with the exact credentials from `.env`.
+  The password in your backend User Secrets does not match `POSTGRES_PASSWORD` in `.env`. Re-run `.\setup-reviewer.ps1` from the repository root to sync User Secrets with `.env`.
 - **`Unable to copy file ... ExamSphere.Api.exe ... being used by another process`:**
   Stop any running `ExamSphere.Api` process (`Ctrl+C` or `Get-Process ExamSphere.Api | Stop-Process -Force`) before rebuilding or running `dotnet test`.
 
