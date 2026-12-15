@@ -221,10 +221,18 @@ public class AttemptsController : ControllerBase
     public async Task<IActionResult> LogActivity(int attemptId, LogActivityRequest request)
     {
         var attempt = await _db.ExamAttempts
+            .Include(a => a.Exam)
             .FirstOrDefaultAsync(a => a.Id == attemptId && a.StudentId == CurrentUserId);
 
         if (attempt == null) return NotFound();
         if (attempt.Status != AttemptStatus.InProgress) return Ok();
+
+        var now = DateTime.UtcNow;
+        if (attempt.DeadlineUtc <= now || attempt.Exam!.EndTimeUtc <= now)
+        {
+            await _evaluator.FinalizeAttemptAsync(attempt.Id, isAutoSubmitted: true);
+            return Conflict(new { message = "Time expired. Attempt has been auto-submitted.", autoSubmitted = true });
+        }
 
         var eventType = request.EventType.Trim();
         if (eventType is "TabSwitch" or "WindowBlur" or "FullscreenExit")
@@ -280,7 +288,17 @@ public class AttemptsController : ControllerBase
             return Forbid();
 
         if (attempt.Status == AttemptStatus.InProgress)
-            return BadRequest(new { message = "Attempt is still in progress." });
+        {
+            var now = DateTime.UtcNow;
+            if (attempt.DeadlineUtc <= now || attempt.Exam!.EndTimeUtc <= now)
+            {
+                attempt = await _evaluator.FinalizeAttemptAsync(attempt.Id, isAutoSubmitted: true);
+            }
+            else
+            {
+                return BadRequest(new { message = "Attempt is still in progress." });
+            }
+        }
 
         var exam = attempt.Exam!;
         var canViewDetails = isStaff || exam.ResultsPublished;
