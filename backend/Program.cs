@@ -10,8 +10,20 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 
+var rawConnectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? "Host=localhost;Port=5432;Database=examsphere;Username=postgres";
+
+if (!rawConnectionString.Contains("Password=", StringComparison.OrdinalIgnoreCase))
+{
+    var pgPassword = Environment.GetEnvironmentVariable("PGPASSWORD");
+    if (!string.IsNullOrEmpty(pgPassword))
+    {
+        rawConnectionString = $"{rawConnectionString.TrimEnd(';')};Password={pgPassword}";
+    }
+}
+
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseNpgsql(rawConnectionString));
 
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<ExamEvaluationService>();
@@ -67,8 +79,17 @@ app.MapControllers();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await db.Database.EnsureCreatedAsync();
-    await DbSeeder.SeedAsync(db);
+    var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    try
+    {
+        await db.Database.EnsureCreatedAsync();
+        await DbSeeder.SeedAsync(db);
+    }
+    catch (Npgsql.PostgresException ex) when (ex.SqlState == "28P01")
+    {
+        logger.LogCritical("PostgreSQL authentication failed (28P01). Run '.\\setup-db.ps1' from the project root to configure User Secrets or set ConnectionStrings__DefaultConnection.");
+        throw;
+    }
 }
 
 app.Run();
