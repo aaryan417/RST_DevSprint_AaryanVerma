@@ -173,4 +173,73 @@ describe('ExamTakingPage countdown auto-submit', () => {
 
     expect(exitFullscreenSpy).toHaveBeenCalled();
   });
+
+  it('supports Mark for Review toggle and retries failed autosave on network recovery', async () => {
+    const serverNow = new Date('2026-12-15T10:00:00.000Z');
+    const deadline = new Date('2026-12-15T10:30:00.000Z');
+    vi.setSystemTime(serverNow);
+    localStorage.clear();
+
+    api.post.mockResolvedValue({
+      attemptId: 42,
+      examId: 1,
+      examTitle: 'Scheduled Exam',
+      startedAtUtc: serverNow.toISOString(),
+      deadlineUtc: deadline.toISOString(),
+      serverNowUtc: serverNow.toISOString(),
+      status: 'InProgress',
+      tabSwitchCount: 0,
+      questions: [
+        {
+          questionId: 10,
+          orderIndex: 1,
+          text: 'Sample Question?',
+          optionA: 'Opt A',
+          optionB: 'Opt B',
+          optionC: 'Opt C',
+          optionD: 'Opt D',
+          marks: 2,
+          selectedOption: null,
+        },
+      ],
+    });
+
+    api.put
+      .mockRejectedValueOnce(new Error('Network offline'))
+      .mockResolvedValueOnce({ savedAtUtc: serverNow.toISOString() });
+
+    render(
+      <MemoryRouter initialEntries={['/exam/1']}>
+        <Routes>
+          <Route path="/exam/:examId" element={<ExamTakingPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Toggle Mark for Review
+    await act(async () => {
+      screen.getByText('Mark for Review').click();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Marked for Review (1)')).toBeTruthy();
+
+    // Select Option B while offline -> queued for retry
+    await act(async () => {
+      screen.getByText('Opt B').click();
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Offline — will retry')).toBeTruthy();
+
+    // Simulate network coming back online -> flushes queued answer
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    });
+    expect(api.put).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Saved')).toBeTruthy();
+  });
 });

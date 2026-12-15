@@ -1,9 +1,9 @@
 
 # .NET / C#
-backend/bin/
-backend/obj/
-backend/*.user
-backend/.vs/
+**/bin/
+**/obj/
+*.user
+.vs/
 backend/appsettings.Development.json
 backend/appsettings.Production.json
 backend/secrets.json
@@ -33,4 +33,4 @@ npm-debug.log*
 
 # Test / Coverage
 coverage/
-TestResults/
+TestResults/   

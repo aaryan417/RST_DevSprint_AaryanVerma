@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Clock, Send } from 'lucide-react';
+import { AlertTriangle, Bookmark, CheckCircle2, ChevronLeft, ChevronRight, Clock, Send } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 
@@ -20,6 +20,7 @@ export default function ExamTakingPage() {
 
   const [session, setSession] = useState(null);
   const [answers, setAnswers] = useState({});
+  const [markedForReview, setMarkedForReview] = useState({});
   const [currentIndex, setCurrentIndex] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState(null);
   const [saveState, setSaveState] = useState('Saved');
@@ -32,6 +33,7 @@ export default function ExamTakingPage() {
   const deadlineMsRef = useRef(null);
   const autoSubmittedRef = useRef(false);
   const submittingRef = useRef(false);
+  const pendingSavesRef = useRef({});
 
   useEffect(() => {
     let active = true;
@@ -45,6 +47,19 @@ export default function ExamTakingPage() {
           if (q.selectedOption) {
             initialAnswers[q.questionId] = q.selectedOption;
           }
+        }
+
+        try {
+          const savedReview = localStorage.getItem(`examsphere_review_${data.attemptId}`);
+          if (savedReview) setMarkedForReview(JSON.parse(savedReview));
+          const savedPending = localStorage.getItem(`examsphere_pending_${data.attemptId}`);
+          if (savedPending) {
+            const parsedPending = JSON.parse(savedPending);
+            pendingSavesRef.current = parsedPending;
+            Object.assign(initialAnswers, parsedPending);
+          }
+        } catch {
+          // Ignore storage read errors
         }
 
         const serverOffset = new Date(data.serverNowUtc).getTime() - Date.now();
@@ -163,6 +178,57 @@ export default function ExamTakingPage() {
     };
   }, [session]);
 
+  const flushPendingSaves = useCallback(async () => {
+    if (!session) return;
+    const entries = Object.entries(pendingSavesRef.current);
+    if (entries.length === 0) return;
+
+    setSaveState('Syncing...');
+    for (const [qIdStr, option] of entries) {
+      const questionId = Number(qIdStr);
+      try {
+        await api.put(`/attempts/${session.attemptId}/answer`, {
+          questionId,
+          selectedOption: option,
+        });
+        delete pendingSavesRef.current[qIdStr];
+      } catch (err) {
+        if (err.data?.autoSubmitted) {
+          navigate(`/results/${session.attemptId}`, { replace: true });
+          return;
+        }
+        setSaveState('Offline — will retry');
+        return;
+      }
+    }
+
+    try {
+      localStorage.removeItem(`examsphere_pending_${session.attemptId}`);
+    } catch {
+      // Ignore storage errors
+    }
+    setSaveState('Saved');
+  }, [session, navigate]);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    const initialFlush = setTimeout(() => {
+      flushPendingSaves();
+    }, 0);
+    const onOnline = () => flushPendingSaves();
+    const retryTimer = setInterval(() => {
+      if (Object.keys(pendingSavesRef.current).length > 0) {
+        flushPendingSaves();
+      }
+    }, 5000);
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearTimeout(initialFlush);
+      clearInterval(retryTimer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [session, flushPendingSaves]);
+
   const handleSelectOption = async (questionId, option) => {
     setAnswers((prev) => ({ ...prev, [questionId]: option }));
     setSaveState('Saving...');
@@ -171,14 +237,44 @@ export default function ExamTakingPage() {
         questionId,
         selectedOption: option,
       });
+      delete pendingSavesRef.current[String(questionId)];
+      try {
+        if (Object.keys(pendingSavesRef.current).length === 0) {
+          localStorage.removeItem(`examsphere_pending_${session.attemptId}`);
+        } else {
+          localStorage.setItem(`examsphere_pending_${session.attemptId}`, JSON.stringify(pendingSavesRef.current));
+        }
+      } catch {
+        // Ignore storage errors
+      }
       setSaveState('Saved');
     } catch (err) {
       if (err.data?.autoSubmitted) {
         navigate(`/results/${session.attemptId}`, { replace: true });
       } else {
-        setSaveState('Save failed');
+        pendingSavesRef.current[String(questionId)] = option;
+        try {
+          localStorage.setItem(`examsphere_pending_${session.attemptId}`, JSON.stringify(pendingSavesRef.current));
+        } catch {
+          // Ignore storage errors
+        }
+        setSaveState('Offline — will retry');
       }
     }
+  };
+
+  const toggleMarkForReview = (questionId) => {
+    setMarkedForReview((prev) => {
+      const next = { ...prev };
+      if (next[questionId]) delete next[questionId];
+      else next[questionId] = true;
+      try {
+        localStorage.setItem(`examsphere_review_${session.attemptId}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   };
 
   if (error) {
@@ -316,7 +412,7 @@ export default function ExamTakingPage() {
             })}
           </div>
 
-          <div className="mt-8 flex items-center justify-between border-t border-slate-100 pt-4">
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
             <button
               type="button"
               disabled={currentIndex === 0}
@@ -325,6 +421,19 @@ export default function ExamTakingPage() {
             >
               <ChevronLeft className="h-4 w-4" />
               <span>Previous</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleMarkForReview(currentQ.questionId)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium transition ${
+                markedForReview[currentQ.questionId]
+                  ? 'border-amber-400 bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Bookmark className="h-4 w-4" />
+              <span>{markedForReview[currentQ.questionId] ? 'Marked for Review' : 'Mark for Review'}</span>
             </button>
 
             <button
@@ -345,6 +454,7 @@ export default function ExamTakingPage() {
           <div className="mt-4 grid grid-cols-5 gap-2">
             {questions.map((q, idx) => {
               const isAnswered = Boolean(answers[q.questionId]);
+              const isMarked = Boolean(markedForReview[q.questionId]);
               const isCurrent = idx === currentIndex;
               return (
                 <button
@@ -354,9 +464,11 @@ export default function ExamTakingPage() {
                   className={`flex h-9 w-full items-center justify-center rounded-lg text-xs font-bold transition ${
                     isCurrent
                       ? 'bg-indigo-600 text-white ring-2 ring-indigo-300'
-                      : isAnswered
-                        ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      : isMarked
+                        ? 'bg-amber-100 text-amber-900 border border-amber-400 hover:bg-amber-200'
+                        : isAnswered
+                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
                   {idx + 1}
@@ -368,6 +480,10 @@ export default function ExamTakingPage() {
             <div className="flex items-center gap-2">
               <span className="h-3 w-3 rounded bg-emerald-100 border border-emerald-300" />
               <span>Answered ({answeredCount})</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="h-3 w-3 rounded bg-amber-100 border border-amber-400" />
+              <span>Marked for Review ({Object.keys(markedForReview).length})</span>
             </div>
             <div className="flex items-center gap-2">
               <span className="h-3 w-3 rounded bg-slate-100 border border-slate-300" />
