@@ -1,9 +1,11 @@
+using System.Reflection;
 using System.Security.Claims;
 using ExamSphere.Api.Controllers;
 using ExamSphere.Api.Data;
 using ExamSphere.Api.DTOs;
 using ExamSphere.Api.Models;
 using ExamSphere.Api.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -269,5 +271,90 @@ public class CameraProctoringTests
         var submitted = await db.ExamAttempts.FindAsync(attempt.Id);
         Assert.Equal(AttemptStatus.Submitted, submitted!.Status);
         Assert.Equal("Manual", submitted.SubmissionReason);
+    }
+
+    [Fact]
+    public async Task ExamsController_GetAll_FiltersByOwnerForExaminer_AndShowsAllForAdmin()
+    {
+        using var db = CreateDb(nameof(ExamsController_GetAll_FiltersByOwnerForExaminer_AndShowsAllForAdmin));
+        var (_, examiner1, attempt1) = await SeedAttemptAsync(db);
+
+        var examiner2 = new User { FullName = "Examiner 2", Email = "ex2@test.local", PasswordHash = "x", Role = UserRoles.Examiner };
+        var admin = new User { FullName = "Admin", Email = "ad@test.local", PasswordHash = "x", Role = UserRoles.Admin };
+        db.Users.AddRange(examiner2, admin);
+        await db.SaveChangesAsync();
+
+        db.Exams.Add(new Exam
+        {
+            Title = "Examiner 2 Exam",
+            SubjectId = 1,
+            DurationMinutes = 20,
+            StartTimeUtc = DateTime.UtcNow,
+            EndTimeUtc = DateTime.UtcNow.AddHours(1),
+            TotalMarks = 10,
+            PassingMarks = 5,
+            IsPublished = true,
+            CreatedById = examiner2.Id
+        });
+        await db.SaveChangesAsync();
+
+        var ex1Ctrl = new ExamsController(db)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, examiner1.Id.ToString()),
+                        new Claim(ClaimTypes.Role, UserRoles.Examiner)
+                    }, "TestAuth"))
+                }
+            }
+        };
+
+        var adminCtrl = new ExamsController(db)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, admin.Id.ToString()),
+                        new Claim(ClaimTypes.Role, UserRoles.Admin)
+                    }, "TestAuth"))
+                }
+            }
+        };
+
+        var ex1Exams = Assert.IsType<List<ExamSummaryDto>>(Assert.IsType<OkObjectResult>((await ex1Ctrl.GetAll()).Result).Value);
+        Assert.Single(ex1Exams);
+        Assert.Equal(attempt1.ExamId, ex1Exams[0].Id);
+
+        var adminExams = Assert.IsType<List<ExamSummaryDto>>(Assert.IsType<OkObjectResult>((await adminCtrl.GetAll()).Result).Value);
+        Assert.Equal(2, adminExams.Count);
+    }
+
+    [Fact]
+    public void MonitoringEndpoints_RequireAdminOrExaminerRole()
+    {
+        var methods = new[]
+        {
+            nameof(AttemptsController.MonitorExam),
+            nameof(AttemptsController.GetActivityLogs),
+            nameof(AttemptsController.ReviewProctoring)
+        };
+
+        foreach (var name in methods)
+        {
+            var method = typeof(AttemptsController).GetMethod(name);
+            Assert.NotNull(method);
+            var auth = method!.GetCustomAttribute<AuthorizeAttribute>();
+            Assert.NotNull(auth);
+            Assert.Contains(UserRoles.Admin, auth!.Roles);
+            Assert.Contains(UserRoles.Examiner, auth.Roles);
+            Assert.DoesNotContain(UserRoles.Student, auth.Roles);
+        }
     }
 }

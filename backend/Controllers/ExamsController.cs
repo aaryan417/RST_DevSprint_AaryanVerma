@@ -23,8 +23,16 @@ public class ExamsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<List<ExamSummaryDto>>> GetAll()
     {
-        var exams = await _db.Exams
-            .Include(e => e.Subject)
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var isExaminer = User.IsInRole(UserRoles.Examiner);
+
+        var query = _db.Exams.Include(e => e.Subject).AsQueryable();
+        if (isExaminer)
+        {
+            query = query.Where(e => e.CreatedById == currentUserId);
+        }
+
+        var exams = await query
             .OrderByDescending(e => e.CreatedAtUtc)
             .Select(e => new ExamSummaryDto(
                 e.Id,
@@ -62,6 +70,9 @@ public class ExamsController : ControllerBase
             .FirstOrDefaultAsync(e => e.Id == id);
 
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         var questions = exam.ExamQuestions
             .Where(eq => eq.Question != null)
@@ -152,6 +163,9 @@ public class ExamsController : ControllerBase
 
         var exam = await _db.Exams.FindAsync(id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         exam.Title = request.Title.Trim();
         exam.Description = request.Description.Trim();
@@ -170,6 +184,9 @@ public class ExamsController : ControllerBase
     {
         var exam = await _db.Exams.Include(e => e.ExamQuestions).FirstOrDefaultAsync(e => e.Id == id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         var distinctIds = request.QuestionIds.Distinct().ToList();
         var questions = await _db.Questions.Where(q => distinctIds.Contains(q.Id)).ToListAsync();
@@ -197,6 +214,9 @@ public class ExamsController : ControllerBase
     {
         var exam = await _db.Exams.Include(e => e.Assignments).FirstOrDefaultAsync(e => e.Id == id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         var distinctIds = request.StudentIds.Distinct().ToList();
         var validStudentIds = await _db.Users
@@ -226,6 +246,9 @@ public class ExamsController : ControllerBase
     {
         var exam = await _db.Exams.Include(e => e.ExamQuestions).FirstOrDefaultAsync(e => e.Id == id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         if (publish && exam.ExamQuestions.Count == 0)
             return BadRequest(new { message = "Assign at least one question before publishing." });
@@ -240,6 +263,9 @@ public class ExamsController : ControllerBase
     {
         var exam = await _db.Exams.FindAsync(id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         exam.ResultsPublished = publish;
         await _db.SaveChangesAsync();
@@ -251,6 +277,9 @@ public class ExamsController : ControllerBase
     {
         var exam = await _db.Exams.FindAsync(id);
         if (exam == null) return NotFound();
+        var currentUserId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (User.IsInRole(UserRoles.Examiner) && exam.CreatedById != currentUserId)
+            return Forbid();
 
         if (await _db.ExamAttempts.AnyAsync(a => a.ExamId == id))
             return BadRequest(new { message = "Cannot delete an exam that already has student attempts." });

@@ -352,6 +352,8 @@ public class AttemptsController : ControllerBase
         var isStaff = CurrentUserRole is UserRoles.Admin or UserRoles.Examiner;
         if (!isStaff && attempt.StudentId != CurrentUserId)
             return Forbid();
+        if (CurrentUserRole == UserRoles.Examiner && attempt.Exam!.CreatedById != CurrentUserId)
+            return Forbid();
 
         if (attempt.Status == AttemptStatus.InProgress)
         {
