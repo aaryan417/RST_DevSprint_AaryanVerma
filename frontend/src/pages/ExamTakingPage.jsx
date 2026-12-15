@@ -31,6 +31,7 @@ export default function ExamTakingPage() {
 
   const deadlineMsRef = useRef(null);
   const autoSubmittedRef = useRef(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -65,16 +66,25 @@ export default function ExamTakingPage() {
   }, [examId]);
 
   const handleSubmit = useCallback(async () => {
-    if (!session || submitting) return;
+    if (!session || submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await api.post(`/attempts/${session.attemptId}/submit`);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // Ignore fullscreen exit errors
+        }
+      }
       navigate(`/results/${session.attemptId}`, { replace: true });
     } catch (err) {
+      submittingRef.current = false;
       setError(err.message);
       setSubmitting(false);
     }
-  }, [session, submitting, navigate]);
+  }, [session, navigate]);
 
   useEffect(() => {
     if (!session) return undefined;
@@ -117,7 +127,7 @@ export default function ExamTakingPage() {
       reportActivity('WindowFocus', 'Exam window regained focus.');
     };
     const onFullscreenChange = () => {
-      if (!document.fullscreenElement) {
+      if (!document.fullscreenElement && !submittingRef.current) {
         reportActivity('FullscreenExit', 'Student exited fullscreen mode.');
       }
     };
