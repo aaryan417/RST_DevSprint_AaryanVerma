@@ -224,20 +224,7 @@ npm run dev
 
 ---
 
-## Verified Reviewer Credentials
 
-[`database/init/01-examsphere.sql`](database/init/01-examsphere.sql) seeds 3 sanitized reviewer accounts (along with sample subject `CS101`, 5 MCQ questions, and 1 published exam) when the Docker volume is initialized for the first time:
-
-| Role | Email | Password |
-| :--- | :--- | :--- |
-| **Admin** | `reviewer-admin@example.com` | `ReviewerAdmin@123` |
-| **Examiner** | `reviewer-examiner@example.com` | `ReviewerExaminer@123` |
-| **Student** | `reviewer-student@example.com` | `ReviewerStudent@123` |
-
-> **Reviewer Sample Accounts vs. Developer Local Admin:**
-> These reviewer accounts exist solely for evaluating the Docker-initialized sample dataset. Once signed in as Admin (`/admin`), you can create your own Admin/Examiner/Student accounts in the **Users** tab (or students can self-register at `/login`).
-
----
 
 ## API Overview & Swagger
 
