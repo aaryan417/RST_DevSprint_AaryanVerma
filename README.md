@@ -152,7 +152,7 @@ cd RST_DevSprint_AaryanVerma
 Copy-Item .env.example .env
 ```
 
-`.env.example` comes preconfigured with consistent local reviewer defaults (`POSTGRES_DB=examsphere`, `POSTGRES_USER=postgres`, `POSTGRES_PASSWORD=examsphere_local_pwd`). You can keep these defaults or edit `.env` with your preferred local password.
+`.env.example` comes preconfigured with consistent local reviewer defaults (`POSTGRES_DB=examsphere`, `POSTGRES_USER=postgres`, `POSTGRES_PASSWORD=Aaryan@123`). You can keep these defaults or edit `.env` with your preferred local password.
 
 > **Important:** `.env` is excluded by `.gitignore` and must never be committed to Git. Because ASP.NET Core does **not** automatically load `.env` files, Step 3 reads your `.env` and saves the matching connection string into backend `.NET User Secrets` automatically.
 
