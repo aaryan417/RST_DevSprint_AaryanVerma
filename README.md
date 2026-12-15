@@ -150,6 +150,8 @@ cd RST_DevSprint_AaryanVerma
 
 ```powershell
 Copy-Item .env.example .env
+
+
 ```
 
 `.env.example` comes preconfigured with consistent local reviewer defaults (`POSTGRES_DB=examsphere`, `POSTGRES_USER=postgres`, `POSTGRES_PASSWORD=Aaryan@123`). You can keep these defaults or edit `.env` with your preferred local password.
@@ -159,6 +161,8 @@ Copy-Item .env.example .env
 ### Step 3: Start PostgreSQL & Configure Backend Automatically
 
 ```powershell
+docker compose up -d
+docker compose ps
 .\setup-reviewer.ps1
 ```
 
