@@ -6,6 +6,16 @@
 
 ---
 
+## Documentation
+
+- [API Documentation](docs/API-DOCUMENTATION.md) — All 37 REST endpoints, roles, payloads, and JWT examples
+- [ER Diagram](docs/ER-DIAGRAM.md) — PostgreSQL schema, 9 tables, foreign keys, and indexes
+- [Architecture](docs/ARCHITECTURE.md) — System design, RBAC, exam lifecycle, and camera/object proctoring flows
+- [How to Run](docs/HOW-TO-RUN.md) — Complete Windows PowerShell setup and troubleshooting guide
+- Environment Examples: [Root `.env.example`](.env.example) | [Backend Env Example](docs/backend-env-example.env) | [Frontend Env Example](docs/frontend-env-example.env) | [`backend/.env.example`](backend/.env.example) | [`frontend/.env.example`](frontend/.env.example)
+
+---
+
 ## Features
 
 - **Authentication & Role-Based Access Control (RBAC)**:
@@ -201,6 +211,16 @@ npm run dev
 - **Swagger UI:** `http://localhost:5000/swagger`
 - **Health Check:** `http://localhost:5000/health`
 - **PostgreSQL (Docker):** `localhost:5432` (Database: `examsphere`)
+
+---
+
+## Demo Login Credentials
+
+| Role | Email / Login ID | Password |
+| :--- | :--- | :--- |
+| **Admin** | `admin@examsphere.local` | `Admin@123` |
+| **Examiner** | `examiner@examsphere.local` | `Examiner@123` |
+| **Student** | `aaryanverma751@gmail.com` | `Aaryan@123` |
 
 ---
 
