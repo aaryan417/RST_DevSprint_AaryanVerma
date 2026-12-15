@@ -6,6 +6,18 @@
 
 ---
 
+## Problem Statement
+
+Conducting online assessments reliably requires more than displaying multiple-choice questions in a browser: institutions and examiners need strict role separation, server-enforced exam windows and deadlines (resistant to client clock tampering or closed browsers), resilient answer autosave across network drops, automated evaluation with controlled result release, and privacy-respecting proctoring telemetry.
+
+**Project Objectives:**
+- Enforce server-side exam scheduling, deadline calculation, and idempotent auto-finalization.
+- Protect answer keys and restrict endpoints by role (`Admin`, `Examiner`, `Student`) and exam ownership.
+- Provide instant answer autosave with offline recovery and automatic submission after >5 tab switches.
+- Run face and prohibited-object detection locally in the student's browser without recording or uploading video/images.
+
+---
+
 ## Documentation
 
 - [API Documentation](docs/API-DOCUMENTATION.md) — All 37 REST endpoints, roles, payloads, and JWT examples
@@ -80,6 +92,22 @@ erDiagram
     Question ||--o{ AttemptAnswer : answered_in
     ExamAttempt ||--o{ ActivityLog : records
 ```
+
+### Database Schema Summary
+
+*(Full column types, constraints, and unique indexes are documented in [docs/ER-DIAGRAM.md](docs/ER-DIAGRAM.md).)*
+
+| Table | Purpose | Key Columns |
+| :--- | :--- | :--- |
+| `Users` | Stores Admin, Examiner, and Student accounts | `Id`, `FullName`, `Email` (unique), `PasswordHash`, `Role` |
+| `Subjects` | Academic subjects for organizing questions and exams | `Id`, `Name`, `Code` (unique), `CreatedById` |
+| `Questions` | 4-option MCQs with marks, difficulty, and answer key | `Id`, `SubjectId`, `Text`, `OptionA`–`OptionD`, `CorrectOption`, `Marks` |
+| `Exams` | Scheduled exam definitions and publishing flags | `Id`, `Title`, `SubjectId`, `DurationMinutes`, `StartTimeUtc`, `EndTimeUtc`, `IsPublished`, `ResultsPublished` |
+| `ExamQuestions` | Ordered many-to-many mapping between exams and questions | `Id`, `ExamId`, `QuestionId`, `OrderIndex` |
+| `ExamAssignments` | Assigns students to exams | `Id`, `ExamId`, `StudentId`, `AssignedAtUtc` |
+| `ExamAttempts` | Tracks student exam sessions, scores, and proctoring status | `Id`, `ExamId`, `StudentId`, `DeadlineUtc`, `Status`, `SubmissionReason`, `Score`, `TabSwitchCount`, `CameraStatus`, `ProctoringWarningCount`, `ProctoringReviewStatus` |
+| `AttemptAnswers` | Persists autosaved student answers per question | `Id`, `AttemptId`, `QuestionId`, `SelectedOption`, `UpdatedAtUtc` |
+| `ActivityLogs` | Records timestamped browser/camera proctoring events | `Id`, `AttemptId`, `EventType`, `Details`, `Severity`, `TimestampUtc` |
 
 ---
 
@@ -237,6 +265,29 @@ Interactive Swagger documentation is available at `http://localhost:5000/swagger
 - **Attempts & Proctoring:** `GET /api/attempts/my-exams`, `POST /api/attempts/start/{examId}`, `PUT /api/attempts/{attemptId}/answer`, `PUT /api/attempts/{attemptId}/camera-status`, `POST /api/attempts/{attemptId}/activity`, `POST /api/attempts/{attemptId}/submit`, `GET /api/attempts/{attemptId}/result`, `GET /api/attempts/exam/{examId}/monitor`, `GET /api/attempts/{attemptId}/activities`, `PUT /api/attempts/{attemptId}/proctoring-review`
 - **Stats & Health:** `GET /api/stats` (`Admin, Examiner`), `GET /health`
 
+#### Authentication & Request/Response Examples
+
+Protected endpoints require `Authorization: Bearer <token>` obtained from `POST /api/auth/login` or `POST /api/auth/register`. *(See [docs/API-DOCUMENTATION.md](docs/API-DOCUMENTATION.md) for all 37 endpoints.)*
+
+**Login Request (`POST /api/auth/login`):**
+```json
+{ "email": "reviewer-student@example.com", "password": "ReviewerStudent@123" }
+```
+
+**Login Response (`200 OK`):**
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIs...",
+  "user": { "id": 3, "fullName": "Reviewer Student", "email": "reviewer-student@example.com", "role": "Student" }
+}
+```
+
+**Autosave Answer (`PUT /api/attempts/{attemptId}/answer`, `Student`):**
+```json
+{ "questionId": 1, "selectedOption": "B" }
+```
+Response (`200 OK`): `{ "savedAtUtc": "2026-12-15T10:05:00Z" }`
+
 ---
 
 ## Backup & Persistence
@@ -293,3 +344,31 @@ npm run build
 - Optional TURN/WebRTC live proctoring stream with explicit student opt-in.
 - Code-splitting large frontend bundles (MediaPipe Tasks Vision) via dynamic `import()`.
 - Automated CI workflow (GitHub Actions) running `dotnet test`, `npm run lint`, `npm test`, and `npm run build` on pull requests.
+
+---
+
+## Screenshots
+
+### 1. Login Page
+![Login Page](docs/screenshots/login.jpg)
+
+### 2. Admin Dashboard — Overview & Analytics
+![Admin Overview](docs/screenshots/admin-overview.png)
+
+### 3. Admin Dashboard — User & Role Management
+![Admin User Management](docs/screenshots/admin-users.jpg)
+
+### 4. Exam Builder & Management
+![Exam Management](docs/screenshots/exam-management.jpg)
+
+### 5. Live Proctoring Monitor & Activity Logs
+![Proctoring Monitor and Activity Logs](docs/screenshots/proctoring-monitor.jpg)
+
+### 6. Student Dashboard — My Examinations
+![Student Dashboard](docs/screenshots/student-dashboard.jpg)
+
+### 7. Pre-Exam Camera Verification & Privacy Consent
+![Camera Verification](docs/screenshots/camera-verification.jpg)
+
+### 8. Live Exam Taking Interface with Camera Monitor
+![Exam Taking with Camera Proctoring](docs/screenshots/exam-taking-proctoring.png)
