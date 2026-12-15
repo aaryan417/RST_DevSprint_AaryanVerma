@@ -164,6 +164,16 @@ public record LogActivityRequest(
     [MaxLength(300)] string Details
 );
 
+public record CameraStatusRequest(
+    [Required, MaxLength(30)] string CameraStatus,
+    bool CameraConsentGiven
+);
+
+public record ProctoringReviewRequest(
+    [Required, MaxLength(30)] string ReviewStatus,
+    [MaxLength(500)] string Notes
+);
+
 public record AttemptResultQuestionDto(
     int QuestionId,
     string Text,
@@ -184,6 +194,7 @@ public record AttemptResultDto(
     string StudentName,
     string StudentEmail,
     string Status,
+    string SubmissionReason,
     DateTime StartedAtUtc,
     DateTime? SubmittedAtUtc,
     int Score,
@@ -196,7 +207,7 @@ public record AttemptResultDto(
     List<AttemptResultQuestionDto>? Questions
 );
 
-public record ActivityLogDto(int Id, string EventType, string Details, DateTime TimestampUtc);
+public record ActivityLogDto(int Id, string EventType, string Details, string Severity, DateTime TimestampUtc);
 
 public record ExamAttemptMonitorDto(
     int AttemptId,
@@ -212,5 +223,11 @@ public record ExamAttemptMonitorDto(
     double Percentage,
     bool IsPassed,
     int TabSwitchCount,
-    int ActivityCount
+    int ActivityCount,
+    bool CameraConsentGiven,
+    string CameraStatus,
+    int ProctoringWarningCount,
+    string ProctoringReviewStatus,
+    string ProctoringReviewNotes,
+    string SubmissionReason
 );

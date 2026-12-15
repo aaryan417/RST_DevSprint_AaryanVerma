@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: examsphere-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DATABASE_URL
+        sync: false
+      - key: Jwt__Key
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ENABLE_AUTO_SEED
+        value: "false"

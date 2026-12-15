@@ -235,9 +235,27 @@ public class AttemptsController : ControllerBase
         }
 
         var eventType = request.EventType.Trim();
-        if (eventType is "TabSwitch" or "WindowBlur" or "FullscreenExit")
+        var isTabSwitch = eventType == "TabSwitch";
+        var isWarningEvent = eventType is
+            "TabSwitch" or "WindowBlur" or "FullscreenExit" or
+            "NoFaceDetected" or "MultipleFacesDetected" or "CameraDisconnected" or "LookingAway" or
+            "PhoneDetected" or "BookDetected" or "LaptopDetected";
+        var isCameraOrObjectWarning = eventType is
+            "NoFaceDetected" or "MultipleFacesDetected" or "CameraDisconnected" or "LookingAway" or
+            "PhoneDetected" or "BookDetected" or "LaptopDetected";
+
+        if (isTabSwitch)
         {
             attempt.TabSwitchCount++;
+        }
+
+        if (isCameraOrObjectWarning)
+        {
+            attempt.ProctoringWarningCount++;
+            if (eventType == "CameraDisconnected")
+            {
+                attempt.CameraStatus = "Disconnected";
+            }
         }
 
         _db.ActivityLogs.Add(new ActivityLog
@@ -245,11 +263,59 @@ public class AttemptsController : ControllerBase
             AttemptId = attemptId,
             EventType = eventType,
             Details = request.Details.Trim(),
+            Severity = isWarningEvent ? "Warning" : "Info",
             TimestampUtc = DateTime.UtcNow
         });
 
         await _db.SaveChangesAsync();
-        return Ok(new { tabSwitchCount = attempt.TabSwitchCount });
+
+        var autoSubmitted = false;
+        if (isTabSwitch && attempt.TabSwitchCount > 5)
+        {
+            await _evaluator.FinalizeAttemptAsync(
+                attemptId,
+                isAutoSubmitted: true,
+                submissionReason: "TabSwitchLimitExceeded");
+            autoSubmitted = true;
+        }
+
+        return Ok(new
+        {
+            tabSwitchCount = attempt.TabSwitchCount,
+            proctoringWarningCount = attempt.ProctoringWarningCount,
+            autoSubmitted,
+            submissionReason = attempt.SubmissionReason,
+            status = attempt.Status
+        });
+    }
+
+    [Authorize(Roles = UserRoles.Student)]
+    [HttpPut("{attemptId:int}/camera-status")]
+    public async Task<IActionResult> UpdateCameraStatus(int attemptId, CameraStatusRequest request)
+    {
+        var attempt = await _db.ExamAttempts
+            .Include(a => a.Exam)
+            .FirstOrDefaultAsync(a => a.Id == attemptId && a.StudentId == CurrentUserId);
+
+        if (attempt == null) return NotFound();
+        if (attempt.Status != AttemptStatus.InProgress)
+            return Conflict(new { message = "Attempt is already finalized." });
+
+        var now = DateTime.UtcNow;
+        if (attempt.DeadlineUtc <= now || attempt.Exam!.EndTimeUtc <= now)
+        {
+            await _evaluator.FinalizeAttemptAsync(attempt.Id, isAutoSubmitted: true);
+            return Conflict(new { message = "Time expired. Attempt has been auto-submitted.", autoSubmitted = true });
+        }
+
+        attempt.CameraStatus = request.CameraStatus.Trim();
+        if (request.CameraConsentGiven)
+        {
+            attempt.CameraConsentGiven = true;
+        }
+
+        await _db.SaveChangesAsync();
+        return Ok(new { attempt.CameraStatus, attempt.CameraConsentGiven });
     }
 
     [Authorize(Roles = UserRoles.Student)]
@@ -329,6 +395,7 @@ public class AttemptsController : ControllerBase
             attempt.Student?.FullName ?? "",
             attempt.Student?.Email ?? "",
             attempt.Status,
+            attempt.SubmissionReason,
             attempt.StartedAtUtc,
             attempt.SubmittedAtUtc,
             canViewDetails ? attempt.Score : 0,
@@ -346,6 +413,11 @@ public class AttemptsController : ControllerBase
     [HttpGet("exam/{examId:int}/monitor")]
     public async Task<ActionResult<List<ExamAttemptMonitorDto>>> MonitorExam(int examId)
     {
+        var exam = await _db.Exams.FindAsync(examId);
+        if (exam == null) return NotFound();
+        if (CurrentUserRole == UserRoles.Examiner && exam.CreatedById != CurrentUserId)
+            return Forbid();
+
         await _evaluator.FinalizeExpiredAttemptsAsync();
 
         var attempts = await _db.ExamAttempts
@@ -366,7 +438,13 @@ public class AttemptsController : ControllerBase
                 a.Percentage,
                 a.IsPassed,
                 a.TabSwitchCount,
-                a.ActivityLogs.Count
+                a.ActivityLogs.Count,
+                a.CameraConsentGiven,
+                a.CameraStatus,
+                a.ProctoringWarningCount,
+                a.ProctoringReviewStatus,
+                a.ProctoringReviewNotes,
+                a.SubmissionReason
             ))
             .ToListAsync();
 
@@ -374,13 +452,42 @@ public class AttemptsController : ControllerBase
     }
 
     [Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Examiner}")]
+    [HttpPut("{attemptId:int}/proctoring-review")]
+    public async Task<IActionResult> ReviewProctoring(int attemptId, ProctoringReviewRequest request)
+    {
+        var validStatuses = new[] { "Pending", "Cleared", "Flagged" };
+        if (!validStatuses.Contains(request.ReviewStatus))
+            return BadRequest(new { message = "ReviewStatus must be Pending, Cleared, or Flagged." });
+
+        var attempt = await _db.ExamAttempts
+            .Include(a => a.Exam)
+            .FirstOrDefaultAsync(a => a.Id == attemptId);
+        if (attempt == null) return NotFound();
+        if (CurrentUserRole == UserRoles.Examiner && attempt.Exam!.CreatedById != CurrentUserId)
+            return Forbid();
+
+        attempt.ProctoringReviewStatus = request.ReviewStatus;
+        attempt.ProctoringReviewNotes = request.Notes.Trim();
+        await _db.SaveChangesAsync();
+
+        return Ok(new { attempt.ProctoringReviewStatus, attempt.ProctoringReviewNotes });
+    }
+
+    [Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Examiner}")]
     [HttpGet("{attemptId:int}/activities")]
     public async Task<ActionResult<List<ActivityLogDto>>> GetActivityLogs(int attemptId)
     {
+        var attempt = await _db.ExamAttempts
+            .Include(a => a.Exam)
+            .FirstOrDefaultAsync(a => a.Id == attemptId);
+        if (attempt == null) return NotFound();
+        if (CurrentUserRole == UserRoles.Examiner && attempt.Exam!.CreatedById != CurrentUserId)
+            return Forbid();
+
         var logs = await _db.ActivityLogs
             .Where(l => l.AttemptId == attemptId)
             .OrderByDescending(l => l.TimestampUtc)
-            .Select(l => new ActivityLogDto(l.Id, l.EventType, l.Details, l.TimestampUtc))
+            .Select(l => new ActivityLogDto(l.Id, l.EventType, l.Details, l.Severity, l.TimestampUtc))
             .ToListAsync();
 
         return Ok(logs);

@@ -13,7 +13,11 @@ public class ExamEvaluationService
         _db = db;
     }
 
-    public async Task<ExamAttempt> FinalizeAttemptAsync(int attemptId, bool isAutoSubmitted, CancellationToken ct = default)
+    public async Task<ExamAttempt> FinalizeAttemptAsync(
+        int attemptId,
+        bool isAutoSubmitted,
+        string submissionReason = "",
+        CancellationToken ct = default)
     {
         var attempt = await _db.ExamAttempts
             .Include(a => a.Exam)
@@ -49,6 +53,9 @@ public class ExamEvaluationService
         attempt.IsPassed = score >= exam.PassingMarks;
         attempt.SubmittedAtUtc = DateTime.UtcNow;
         attempt.Status = isAutoSubmitted ? AttemptStatus.AutoSubmitted : AttemptStatus.Submitted;
+        attempt.SubmissionReason = !string.IsNullOrWhiteSpace(submissionReason)
+            ? submissionReason
+            : (isAutoSubmitted ? "TimeExpired" : "Manual");
 
         await _db.SaveChangesAsync(ct);
         return attempt;
@@ -66,7 +73,7 @@ public class ExamEvaluationService
         int count = 0;
         foreach (var id in expiredIds)
         {
-            await FinalizeAttemptAsync(id, isAutoSubmitted: true, ct);
+            await FinalizeAttemptAsync(id, isAutoSubmitted: true, ct: ct);
             count++;
         }
 

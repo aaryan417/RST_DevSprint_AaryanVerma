@@ -52,15 +52,8 @@ export default function StudentDashboard() {
     return () => clearInterval(interval);
   }, []);
 
-  const handleStart = async (examId) => {
-    if (document.documentElement?.requestFullscreen && !document.fullscreenElement) {
-      try {
-        await document.documentElement.requestFullscreen();
-      } catch {
-        // Proceed even if browser blocks or rejects fullscreen
-      }
-    }
-    navigate(`/exam/${examId}`);
+  const handleStart = (examId) => {
+    navigate(`/exam/${examId}/verify`);
   };
 
   return (

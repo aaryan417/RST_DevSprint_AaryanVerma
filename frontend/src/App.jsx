@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import ExamTakingPage from './pages/ExamTakingPage';
+import CameraVerificationPage from './pages/CameraVerificationPage';
 import LoginPage from './pages/LoginPage';
 import ResultPage from './pages/ResultPage';
 import StaffDashboard from './pages/StaffDashboard';
@@ -50,6 +51,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['Student']}>
                 <StudentDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/exam/:examId/verify"
+            element={
+              <ProtectedRoute allowedRoles={['Student']}>
+                <CameraVerificationPage />
               </ProtectedRoute>
             }
           />

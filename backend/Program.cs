@@ -5,31 +5,32 @@ using ExamSphere.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllers();
-
-var rawConnectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? "Host=localhost;Port=5432;Database=examsphere;Username=postgres";
-
-if (!rawConnectionString.Contains("Password=", StringComparison.OrdinalIgnoreCase))
+var renderPort = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(renderPort))
 {
-    var pgPassword = Environment.GetEnvironmentVariable("PGPASSWORD");
-    if (!string.IsNullOrEmpty(pgPassword))
-    {
-        rawConnectionString = $"{rawConnectionString.TrimEnd(';')};Password={pgPassword}";
-    }
+    builder.WebHost.UseUrls($"http://0.0.0.0:{renderPort}");
 }
 
+builder.Services.AddControllers();
+
+var connectionString = StartupConfigHelper.BuildPostgresConnectionString(
+    builder.Configuration,
+    Environment.GetEnvironmentVariable("DATABASE_URL"),
+    Environment.GetEnvironmentVariable("PGPASSWORD"));
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseNpgsql(rawConnectionString));
+    options.UseNpgsql(connectionString));
 
 builder.Services.AddScoped<JwtService>();
 builder.Services.AddScoped<ExamEvaluationService>();
 builder.Services.AddHostedService<ExamAutoFinalizeHostedService>();
 
-var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is missing");
+var jwtKey = StartupConfigHelper.ValidateJwtKey(
+    builder.Configuration["Jwt:Key"],
+    builder.Environment.IsDevelopment());
 var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "ExamSphere";
 var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "ExamSphereClients";
 
@@ -50,10 +51,28 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
+var corsOriginsEnv = Environment.GetEnvironmentVariable("CORS_ORIGINS")
+    ?? builder.Configuration["Cors:Origins"]
+    ?? string.Empty;
+
+var originList = corsOriginsEnv
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+    .ToList();
+
+if (builder.Environment.IsDevelopment())
+{
+    originList.Add("http://localhost:5173");
+    originList.Add("http://127.0.0.1:5173");
+}
+
+var allowedOrigins = originList
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Frontend", policy =>
-        policy.WithOrigins("http://localhost:5173", "http://127.0.0.1:5173")
+        policy.WithOrigins(allowedOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod());
 });
@@ -73,23 +92,64 @@ app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 app.MapControllers();
 
-// Ensure database schema and seed data on startup
+// Database initialization: only auto-create/seed in Development or when ENABLE_AUTO_SEED=true
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    var autoSeed = string.Equals(
+        Environment.GetEnvironmentVariable("ENABLE_AUTO_SEED"),
+        "true",
+        StringComparison.OrdinalIgnoreCase);
+
     try
     {
-        await db.Database.EnsureCreatedAsync();
-        await DbSeeder.SeedAsync(db);
+        if (app.Environment.IsDevelopment() || autoSeed)
+        {
+            await db.Database.EnsureCreatedAsync();
+            await EnsureProctoringColumnsAsync(db);
+            await DbSeeder.SeedAsync(db, app.Configuration);
+        }
+        else
+        {
+            var canConnect = await db.Database.CanConnectAsync();
+            if (!canConnect)
+            {
+                logger.LogCritical("Unable to connect to PostgreSQL database in Production.");
+            }
+            else
+            {
+                await EnsureProctoringColumnsAsync(db);
+            }
+        }
     }
-    catch (Npgsql.PostgresException ex) when (ex.SqlState == "28P01")
+    catch (PostgresException ex) when (ex.SqlState == "28P01")
     {
-        logger.LogCritical("PostgreSQL authentication failed (28P01). Run '.\\setup-db.ps1' from the project root to configure User Secrets or set ConnectionStrings__DefaultConnection.");
+        logger.LogCritical("PostgreSQL authentication failed (28P01). Check User Secrets, ConnectionStrings__DefaultConnection, or DATABASE_URL.");
         throw;
     }
 }
 
 app.Run();
+
+static async Task EnsureProctoringColumnsAsync(AppDbContext db)
+{
+    if (!db.Database.IsRelational()) return;
+
+    const string sql = """
+        ALTER TABLE "ExamAttempts"
+            ADD COLUMN IF NOT EXISTS "CameraConsentGiven" boolean NOT NULL DEFAULT false,
+            ADD COLUMN IF NOT EXISTS "CameraStatus" character varying(30) NOT NULL DEFAULT 'NotStarted',
+            ADD COLUMN IF NOT EXISTS "ProctoringWarningCount" integer NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS "ProctoringReviewStatus" character varying(30) NOT NULL DEFAULT 'Pending',
+            ADD COLUMN IF NOT EXISTS "ProctoringReviewNotes" character varying(500) NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS "SubmissionReason" character varying(60) NOT NULL DEFAULT '';
+        ALTER TABLE "ActivityLogs"
+            ADD COLUMN IF NOT EXISTS "Severity" character varying(20) NOT NULL DEFAULT 'Info';
+        """;
+
+    await db.Database.ExecuteSqlRawAsync(sql);
+}

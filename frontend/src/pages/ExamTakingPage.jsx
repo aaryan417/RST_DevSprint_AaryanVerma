@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bookmark, CheckCircle2, ChevronLeft, ChevronRight, Clock, Send } from 'lucide-react';
+import { AlertTriangle, Bookmark, Camera, CheckCircle2, ChevronLeft, ChevronRight, Clock, Send, VideoOff } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
+import {
+  analyzeFaceDetections,
+  analyzeObjectDetections,
+  drawDetectionBoxes,
+  getFaceDetector,
+  getObjectDetector,
+  mapCameraError,
+  stopMediaStream,
+} from '../utils/cameraProctoring';
 
 function formatCountdown(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -25,6 +34,9 @@ export default function ExamTakingPage() {
   const [remainingSeconds, setRemainingSeconds] = useState(null);
   const [saveState, setSaveState] = useState('Saved');
   const [tabWarnings, setTabWarnings] = useState(0);
+  const [cameraWarnings, setCameraWarnings] = useState(0);
+  const [cameraStatus, setCameraStatus] = useState('idle'); // idle | active | disconnected | error | unverified
+  const [cameraBanner, setCameraBanner] = useState('');
   const [warningBanner, setWarningBanner] = useState('');
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -34,6 +46,9 @@ export default function ExamTakingPage() {
   const autoSubmittedRef = useRef(false);
   const submittingRef = useRef(false);
   const pendingSavesRef = useRef({});
+  const cameraVideoRef = useRef(null);
+  const cameraCanvasRef = useRef(null);
+  const cameraStreamRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -86,6 +101,8 @@ export default function ExamTakingPage() {
     setSubmitting(true);
     try {
       await api.post(`/attempts/${session.attemptId}/submit`);
+      stopMediaStream(cameraStreamRef.current);
+      cameraStreamRef.current = null;
       if (document.fullscreenElement && document.exitFullscreen) {
         try {
           await document.exitFullscreen();
@@ -121,10 +138,36 @@ export default function ExamTakingPage() {
     const reportActivity = async (eventType, details) => {
       try {
         const res = await api.post(`/attempts/${attemptId}/activity`, { eventType, details });
-        if (typeof res?.tabSwitchCount === 'number') {
-          setTabWarnings(res.tabSwitchCount);
+        const count = typeof res?.tabSwitchCount === 'number' ? res.tabSwitchCount : null;
+        if (count !== null) {
+          setTabWarnings(count);
         }
-        setWarningBanner(`Proctoring notice: ${eventType} detected and logged.`);
+
+        if (res?.autoSubmitted) {
+          submittingRef.current = true;
+          stopMediaStream(cameraStreamRef.current);
+          cameraStreamRef.current = null;
+          setWarningBanner('Tab switch limit exceeded (6/5). Exam automatically submitted.');
+          if (document.fullscreenElement && document.exitFullscreen) {
+            await document.exitFullscreen().catch(() => {});
+          }
+          navigate(`/results/${attemptId}`, { replace: true });
+          return;
+        }
+
+        if (eventType === 'TabSwitch' && count !== null) {
+          if (count >= 5) {
+            setWarningBanner(
+              `FINAL WARNING: ${count}/5 tab switches used. One more tab switch will automatically submit your exam!`
+            );
+          } else {
+            setWarningBanner(
+              `Warning: Tab switch detected (${count}/5 allowed). Exceeding 5 tab switches will auto-submit your exam.`
+            );
+          }
+        } else {
+          setWarningBanner(`Proctoring notice: ${eventType} detected and logged.`);
+        }
       } catch {
         // Ignore network glitches during proctoring log
       }
@@ -176,7 +219,177 @@ export default function ExamTakingPage() {
       document.removeEventListener('paste', onPaste);
       document.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [session]);
+  }, [session, navigate]);
+
+  useEffect(() => {
+    if (!session) return undefined;
+
+    let hasConsent = false;
+    try {
+      hasConsent = sessionStorage.getItem(`examsphere_cam_consent_${examId}`) === 'true';
+    } catch {
+      hasConsent = false;
+    }
+
+    if (!hasConsent || !navigator.mediaDevices?.getUserMedia) {
+      const t = setTimeout(() => {
+        setCameraStatus(hasConsent ? 'error' : 'unverified');
+      }, 0);
+      return () => clearTimeout(t);
+    }
+
+    let cancelled = false;
+    let detectTimer = null;
+    let noFaceStreak = 0;
+    let lookAwayStreak = 0;
+    const lastSentAt = {};
+
+    const reportCameraEvent = async (eventType, details, cooldownMs = 15000) => {
+      const now = Date.now();
+      if (lastSentAt[eventType] && now - lastSentAt[eventType] < cooldownMs) return;
+      lastSentAt[eventType] = now;
+      try {
+        const res = await api.post(`/attempts/${session.attemptId}/activity`, { eventType, details });
+        if (!cancelled && typeof res?.proctoringWarningCount === 'number') {
+          setCameraWarnings(res.proctoringWarningCount);
+        }
+      } catch (err) {
+        console.error('[CameraProctoring] Failed to record event:', eventType, err);
+        lastSentAt[eventType] = 0; // Allow retry on next interval
+        if (!cancelled) {
+          setCameraBanner(`Camera notice: Unable to record ${eventType} (${err?.message || 'network error'}).`);
+        }
+      }
+    };
+
+    async function startMonitoring() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 320 }, height: { ideal: 240 } },
+          audio: false,
+        });
+        if (cancelled) {
+          stopMediaStream(stream);
+          return;
+        }
+
+        cameraStreamRef.current = stream;
+        const [videoTrack] = stream.getVideoTracks();
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            if (cancelled || submittingRef.current) return;
+            setCameraStatus('disconnected');
+            setCameraBanner('Camera disconnected. Please reconnect your webcam.');
+            api.put(`/attempts/${session.attemptId}/camera-status`, {
+              cameraStatus: 'Disconnected',
+              cameraConsentGiven: true,
+            }).catch(() => {});
+            reportCameraEvent('CameraDisconnected', 'Student webcam track ended during exam.', 5000);
+          };
+        }
+
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = stream;
+          await cameraVideoRef.current.play().catch(() => {});
+        }
+
+        setCameraStatus('active');
+        api.put(`/attempts/${session.attemptId}/camera-status`, {
+          cameraStatus: 'Ready',
+          cameraConsentGiven: true,
+        }).catch(() => {});
+
+        const detector = await getFaceDetector();
+        const objectDetector = await getObjectDetector().catch(() => null);
+        if (cancelled) return;
+
+        const objectStreaks = {};
+
+        detectTimer = setInterval(() => {
+          const video = cameraVideoRef.current;
+          if (!video || video.readyState < 2 || submittingRef.current) return;
+          try {
+            const nowMs = performance.now();
+            const res = detector.detectForVideo(video, nowMs);
+            const analysis = analyzeFaceDetections(res?.detections || [], video.videoWidth || 320);
+
+            let objectWarningMsg = '';
+            if (objectDetector) {
+              const objRes = objectDetector.detectForVideo(video, nowMs);
+              const prohibited = analyzeObjectDetections(objRes?.detections || [], 0.5);
+              drawDetectionBoxes(cameraCanvasRef.current, video, prohibited);
+
+              const activeTypes = new Set(prohibited.map((p) => p.eventType));
+              for (const key of Object.keys(objectStreaks)) {
+                if (!activeTypes.has(key)) objectStreaks[key] = 0;
+              }
+
+              for (const item of prohibited) {
+                objectStreaks[item.eventType] = (objectStreaks[item.eventType] || 0) + 1;
+                if (objectStreaks[item.eventType] >= 2) {
+                  const pct = Math.round(item.score * 100);
+                  objectWarningMsg = `Prohibited object detected: ${item.category} (${pct}%).`;
+                  reportCameraEvent(
+                    item.eventType,
+                    `Detected ${item.category} with ${pct}% confidence.`,
+                    20000
+                  );
+                }
+              }
+            }
+
+            if (objectWarningMsg) {
+              setCameraBanner(objectWarningMsg);
+            } else if (analysis.status === 'no_face') {
+              noFaceStreak++;
+              lookAwayStreak = 0;
+              if (noFaceStreak >= 2) {
+                setCameraBanner('Camera notice: No face detected. Keep your face visible.');
+                reportCameraEvent('NoFaceDetected', 'No face visible in webcam frame.');
+              }
+            } else if (analysis.status === 'multiple_faces') {
+              noFaceStreak = 0;
+              lookAwayStreak = 0;
+              setCameraBanner(`Camera notice: ${analysis.faceCount} faces detected. Only 1 person allowed.`);
+              reportCameraEvent('MultipleFacesDetected', `Detected ${analysis.faceCount} faces in frame.`);
+            } else if (analysis.status === 'looking_away') {
+              noFaceStreak = 0;
+              lookAwayStreak++;
+              if (lookAwayStreak >= 2) {
+                setCameraBanner('Camera notice: Please keep your attention on the exam screen.');
+                reportCameraEvent('LookingAway', 'Face repeatedly off-center / looking away.', 15000);
+              }
+            } else {
+              noFaceStreak = 0;
+              lookAwayStreak = 0;
+              setCameraBanner('');
+            }
+          } catch (err) {
+            console.error('[CameraProctoring] Frame detection error:', err);
+          }
+        }, 1500);
+      } catch (err) {
+        if (!cancelled) {
+          const mapped = mapCameraError(err);
+          setCameraStatus('error');
+          setCameraBanner(mapped.message);
+          api.put(`/attempts/${session.attemptId}/camera-status`, {
+            cameraStatus: mapped.code === 'permission_denied' ? 'Denied' : 'Unavailable',
+            cameraConsentGiven: true,
+          }).catch(() => {});
+        }
+      }
+    }
+
+    startMonitoring();
+
+    return () => {
+      cancelled = true;
+      if (detectTimer) clearInterval(detectTimer);
+      stopMediaStream(cameraStreamRef.current);
+      cameraStreamRef.current = null;
+    };
+  }, [session, examId]);
 
   const flushPendingSaves = useCallback(async () => {
     if (!session) return;
@@ -329,9 +542,9 @@ export default function ExamTakingPage() {
 
           <div className="flex items-center gap-3">
             {tabWarnings > 0 && (
-              <div className="flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
+              <div className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${tabWarnings >= 5 ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'}`}>
                 <AlertTriangle className="h-3.5 w-3.5" />
-                <span>Tab Alerts: {tabWarnings}</span>
+                <span>Tab Alerts: {tabWarnings}/5</span>
               </div>
             )}
 
@@ -356,14 +569,24 @@ export default function ExamTakingPage() {
         </div>
       </header>
 
-      {warningBanner && (
-        <div className="mx-auto mt-4 max-w-7xl px-4 sm:px-6">
-          <div className="flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
-            <span>{warningBanner}</span>
-            <button type="button" onClick={() => setWarningBanner('')} className="underline">
-              Dismiss
-            </button>
-          </div>
+      {(warningBanner || cameraBanner) && (
+        <div className="mx-auto mt-4 max-w-7xl space-y-2 px-4 sm:px-6">
+          {warningBanner && (
+            <div className="flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+              <span>{warningBanner}</span>
+              <button type="button" onClick={() => setWarningBanner('')} className="underline">
+                Dismiss
+              </button>
+            </div>
+          )}
+          {cameraBanner && (
+            <div className="flex items-center justify-between rounded-lg border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-900">
+              <span>{cameraBanner}</span>
+              <button type="button" onClick={() => setCameraBanner('')} className="underline">
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -489,6 +712,52 @@ export default function ExamTakingPage() {
               <span className="h-3 w-3 rounded bg-slate-100 border border-slate-300" />
               <span>Unanswered ({questions.length - answeredCount})</span>
             </div>
+          </div>
+
+          <div className="mt-5 border-t border-slate-100 pt-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                <Camera className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Camera Monitor</span>
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  cameraStatus === 'active'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : cameraStatus === 'disconnected' || cameraStatus === 'error'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {cameraStatus === 'active'
+                  ? 'Active'
+                  : cameraStatus === 'disconnected'
+                    ? 'Disconnected'
+                    : cameraStatus === 'error'
+                      ? 'Unavailable'
+                      : cameraStatus === 'unverified'
+                        ? 'Not Verified'
+                        : 'Starting'}
+              </span>
+            </div>
+            <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
+              <video
+                ref={cameraVideoRef}
+                muted
+                playsInline
+                className={`h-full w-full object-cover ${cameraStatus === 'active' ? 'block' : 'hidden'}`}
+              />
+              <canvas
+                ref={cameraCanvasRef}
+                className={`pointer-events-none absolute inset-0 h-full w-full object-cover ${cameraStatus === 'active' ? 'block' : 'hidden'}`}
+              />
+              {cameraStatus !== 'active' && <VideoOff className="h-5 w-5 text-slate-400" />}
+            </div>
+            {cameraWarnings > 0 && (
+              <p className="mt-1.5 text-[11px] font-medium text-amber-700">
+                Camera warnings logged: {cameraWarnings}
+              </p>
+            )}
           </div>
         </aside>
       </main>

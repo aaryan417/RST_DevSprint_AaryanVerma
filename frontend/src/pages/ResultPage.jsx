@@ -50,6 +50,11 @@ export default function ResultPage() {
                   <h1 className="text-2xl font-bold text-slate-900">{result.examTitle}</h1>
                   <p className="mt-1 text-sm text-slate-500">
                     {result.studentName} ({result.studentEmail}) • Status: <span className="font-semibold">{result.status}</span>
+                    {result.submissionReason && (
+                      <>
+                        {' '}• Reason: <span className={`font-semibold ${result.submissionReason === 'TabSwitchLimitExceeded' ? 'text-rose-600' : 'text-slate-700'}`}>{result.submissionReason}</span>
+                      </>
+                    )}
                   </p>
                 </div>
                 {result.questions ? (

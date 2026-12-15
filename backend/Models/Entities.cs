@@ -119,11 +119,21 @@ public class ExamAttempt
     public DateTime? SubmittedAtUtc { get; set; }
     [MaxLength(30)]
     public string Status { get; set; } = AttemptStatus.InProgress;
+    [MaxLength(60)]
+    public string SubmissionReason { get; set; } = string.Empty;
     public int Score { get; set; }
     public int TotalMarks { get; set; }
     public double Percentage { get; set; }
     public bool IsPassed { get; set; }
     public int TabSwitchCount { get; set; }
+    public bool CameraConsentGiven { get; set; }
+    [MaxLength(30)]
+    public string CameraStatus { get; set; } = "NotStarted";
+    public int ProctoringWarningCount { get; set; }
+    [MaxLength(30)]
+    public string ProctoringReviewStatus { get; set; } = "Pending";
+    [MaxLength(500)]
+    public string ProctoringReviewNotes { get; set; } = string.Empty;
 
     public ICollection<AttemptAnswer> Answers { get; set; } = new List<AttemptAnswer>();
     public ICollection<ActivityLog> ActivityLogs { get; set; } = new List<ActivityLog>();
@@ -150,5 +160,7 @@ public class ActivityLog
     public string EventType { get; set; } = string.Empty;
     [MaxLength(300)]
     public string Details { get; set; } = string.Empty;
+    [MaxLength(20)]
+    public string Severity { get; set; } = "Info";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
 }

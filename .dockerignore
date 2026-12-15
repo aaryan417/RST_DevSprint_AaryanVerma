@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+**/node_modules/
+**/dist/
+.git/
+*.user
+.vs/
+*.dump
+backend/appsettings.Development.json
+backend/appsettings.Production.json

@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Camera,
   CheckCircle2,
   ClipboardList,
   Eye,
@@ -82,6 +83,9 @@ export default function StaffDashboard() {
   const [selectedStudentIds, setSelectedStudentIds] = useState([]);
   const [monitorAttempts, setMonitorAttempts] = useState([]);
   const [selectedAttemptLogs, setSelectedAttemptLogs] = useState(null);
+  const [proctoringExamId, setProctoringExamId] = useState('');
+  const [proctoringAttempts, setProctoringAttempts] = useState([]);
+  const [reviewDrafts, setReviewDrafts] = useState({});
 
   const fetchDashboardData = useCallback(async () => {
     const reqs = [
@@ -391,6 +395,45 @@ export default function StaffDashboard() {
     }
   };
 
+  const loadProctoringForExam = async (examId) => {
+    setProctoringExamId(examId);
+    setSelectedAttemptLogs(null);
+    if (!examId) {
+      setProctoringAttempts([]);
+      return;
+    }
+    try {
+      const attempts = await api.get(`/attempts/exam/${examId}/monitor`);
+      setProctoringAttempts(attempts);
+      const drafts = {};
+      for (const a of attempts) {
+        drafts[a.attemptId] = {
+          reviewStatus: a.proctoringReviewStatus || 'Pending',
+          notes: a.proctoringReviewNotes || '',
+        };
+      }
+      setReviewDrafts(drafts);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const saveProctoringReview = async (attemptId) => {
+    const draft = reviewDrafts[attemptId];
+    if (!draft) return;
+    setError('');
+    try {
+      await api.put(`/attempts/${attemptId}/proctoring-review`, {
+        reviewStatus: draft.reviewStatus,
+        notes: draft.notes,
+      });
+      showNotice(`Saved proctoring review for attempt #${attemptId}.`);
+      if (proctoringExamId) await loadProctoringForExam(proctoringExamId);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const handleCreateUser = async (e) => {
     e.preventDefault();
     setError('');
@@ -440,6 +483,7 @@ export default function StaffDashboard() {
     { id: 'subjects', label: 'Subjects', icon: BookOpen },
     { id: 'questions', label: 'Question Bank', icon: FileQuestion },
     { id: 'exams', label: 'Exams & Monitor', icon: ClipboardList },
+    { id: 'proctoring', label: 'Proctoring', icon: Camera },
     ...(isAdmin ? [{ id: 'users', label: 'Users', icon: Users }] : []),
   ];
 
@@ -475,7 +519,12 @@ export default function StaffDashboard() {
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setTab(t.id);
+                  if (t.id === 'proctoring' && !proctoringExamId && exams.length > 0) {
+                    loadProctoringForExam(String(exams[0].id));
+                  }
+                }}
                 className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition ${
                   active
                     ? 'bg-indigo-600 text-white shadow-xs'
@@ -751,6 +800,17 @@ export default function StaffDashboard() {
                       <Eye className="h-3.5 w-3.5" />
                       <span>Monitor & Results</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('proctoring');
+                        loadProctoringForExam(String(exam.id));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      <span>Proctoring</span>
+                    </button>
                     {exam.attemptCount === 0 && (
                       <button type="button" onClick={() => handleDeleteExam(exam.id)} className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50">
                         Delete
@@ -760,6 +820,172 @@ export default function StaffDashboard() {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {tab === 'proctoring' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Camera & Activity Proctoring Monitoring</h2>
+                <p className="text-xs text-slate-500">
+                  Review camera readiness, face-detection warnings, tab switches, and mark manual review decisions.
+                </p>
+              </div>
+              <select
+                value={proctoringExamId}
+                onChange={(e) => loadProctoringForExam(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Select an Exam to Monitor</option>
+                {exams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.title} ({ex.attemptCount} attempts)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {proctoringExamId && proctoringAttempts.length === 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                No exam sessions recorded for this exam yet.
+              </div>
+            )}
+
+            {proctoringAttempts.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-xs text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-4 py-3">Student</th>
+                      <th className="px-4 py-3">Session</th>
+                      <th className="px-4 py-3">Camera Status</th>
+                      <th className="px-4 py-3">Warnings</th>
+                      <th className="px-4 py-3">Manual Review</th>
+                      <th className="px-4 py-3 text-right">Events</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {proctoringAttempts.map((a) => {
+                      const draft = reviewDrafts[a.attemptId] || {
+                        reviewStatus: a.proctoringReviewStatus || 'Pending',
+                        notes: a.proctoringReviewNotes || '',
+                      };
+                      return (
+                        <tr key={a.attemptId}>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900">{a.studentName}</p>
+                            <p className="text-xs text-slate-500">{a.studentEmail}</p>
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            <p className="font-semibold">{a.status}</p>
+                            {a.submissionReason && (
+                              <span className={`mt-0.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${a.submissionReason === 'TabSwitchLimitExceeded' ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-600'}`}>
+                                {a.submissionReason}
+                              </span>
+                            )}
+                            {a.submittedAtUtc && (
+                              <p className="mt-0.5 text-[10px] text-slate-400">
+                                {new Date(a.submittedAtUtc).toLocaleString()}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                a.cameraStatus === 'Ready'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : a.cameraStatus === 'Disconnected' || a.cameraStatus === 'Denied'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {a.cameraStatus}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            <span className="font-semibold text-amber-700">{a.proctoringWarningCount} camera</span>
+                            {' • '}
+                            <span className="text-slate-600">{a.tabSwitchCount} tab</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <select
+                                value={draft.reviewStatus}
+                                onChange={(e) =>
+                                  setReviewDrafts((p) => ({
+                                    ...p,
+                                    [a.attemptId]: { ...draft, reviewStatus: e.target.value },
+                                  }))
+                                }
+                                className="rounded border border-slate-200 px-2 py-1 text-xs font-semibold"
+                              >
+                                <option value="Pending">Pending</option>
+                                <option value="Cleared">Cleared</option>
+                                <option value="Flagged">Flagged</option>
+                              </select>
+                              <input
+                                type="text"
+                                value={draft.notes}
+                                onChange={(e) =>
+                                  setReviewDrafts((p) => ({
+                                    ...p,
+                                    [a.attemptId]: { ...draft, notes: e.target.value },
+                                  }))
+                                }
+                                placeholder="Reviewer notes"
+                                className="w-36 rounded border border-slate-200 px-2 py-1 text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveProctoringReview(a.attemptId)}
+                                className="rounded bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+                              >
+                                Save
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => loadActivityLogs(a.attemptId)}
+                              className="text-xs font-semibold text-indigo-600 hover:underline"
+                            >
+                              Logs ({a.activityCount})
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {selectedAttemptLogs && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                <h4 className="mb-2 text-xs font-bold uppercase text-slate-600">
+                  Proctoring Event History (Attempt #{selectedAttemptLogs.attemptId})
+                </h4>
+                {selectedAttemptLogs.logs.length === 0 ? (
+                  <p className="text-xs text-slate-500">No proctoring events logged.</p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs text-slate-700">
+                    {selectedAttemptLogs.logs.map((l) => (
+                      <li key={l.id} className="flex items-center justify-between border-b border-slate-100 pb-1">
+                        <span>
+                          <span className={`font-semibold ${l.severity === 'Warning' ? 'text-rose-700' : 'text-indigo-700'}`}>
+                            [{l.eventType}]
+                          </span>{' '}
+                          {l.details}
+                        </span>
+                        <span className="text-slate-400">{new Date(l.timestampUtc).toLocaleString()}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -911,7 +1137,7 @@ export default function StaffDashboard() {
                           <th className="px-3 py-2">Student</th>
                           <th className="px-3 py-2">Status</th>
                           <th className="px-3 py-2">Score</th>
-                          <th className="px-3 py-2">Tab Alerts</th>
+                          <th className="px-3 py-2">Camera / Alerts</th>
                           <th className="px-3 py-2 text-right">Actions</th>
                         </tr>
                       </thead>
@@ -922,13 +1148,23 @@ export default function StaffDashboard() {
                               <p className="font-medium text-slate-900">{a.studentName}</p>
                               <p className="text-xs text-slate-500">{a.studentEmail}</p>
                             </td>
-                            <td className="px-3 py-2 text-xs font-semibold">{a.status}</td>
+                            <td className="px-3 py-2 text-xs">
+                              <span className="font-semibold">{a.status}</span>
+                              {a.submissionReason && (
+                                <p className={`text-[10px] font-semibold ${a.submissionReason === 'TabSwitchLimitExceeded' ? 'text-rose-600' : 'text-slate-500'}`}>
+                                  {a.submissionReason}
+                                </p>
+                              )}
+                            </td>
                             <td className="px-3 py-2">
                               {a.status === 'InProgress' ? '—' : `${a.score}/${a.totalMarks} (${a.percentage}%)`}
                             </td>
-                            <td className="px-3 py-2">
-                              <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${a.tabSwitchCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>
-                                {a.tabSwitchCount} switches
+                            <td className="px-3 py-2 space-x-1">
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${a.cameraStatus === 'Ready' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                {a.cameraStatus}
+                              </span>
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${a.tabSwitchCount + a.proctoringWarningCount > 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>
+                                {a.tabSwitchCount} tab / {a.proctoringWarningCount} cam
                               </span>
                             </td>
                             <td className="px-3 py-2 text-right space-x-2">
@@ -958,9 +1194,14 @@ export default function StaffDashboard() {
                     ) : (
                       <ul className="space-y-1 text-xs text-slate-700">
                         {selectedAttemptLogs.logs.map((l) => (
-                          <li key={l.id}>
-                            <span className="font-semibold text-amber-700">[{l.eventType}]</span> {l.details} —{' '}
-                            <span className="text-slate-400">{new Date(l.timestampUtc).toLocaleTimeString()}</span>
+                          <li key={l.id} className="flex items-center justify-between gap-2">
+                            <span>
+                              <span className={`font-semibold ${l.severity === 'Warning' ? 'text-rose-700' : 'text-amber-700'}`}>
+                                [{l.eventType}]
+                              </span>{' '}
+                              {l.details}
+                            </span>
+                            <span className="shrink-0 text-slate-400">{new Date(l.timestampUtc).toLocaleString()}</span>
                           </li>
                         ))}
                       </ul>
