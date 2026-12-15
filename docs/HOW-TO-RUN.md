@@ -33,6 +33,8 @@ Copy-Item .env.example .env
 Run the automated setup script from the repository root:
 
 ```powershell
+docker compose up -d
+docker compose ps
 .\setup-reviewer.ps1
 ```
 
